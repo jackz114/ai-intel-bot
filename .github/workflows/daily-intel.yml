@@ -2,9 +2,8 @@ name: Daily AI Intel Report
 
 on:
   schedule:
-    # 北京时间每天8:30运行（UTC 0:30）
     - cron: '30 0 * * *'
-  workflow_dispatch:  # 允许手动触发
+  workflow_dispatch:
 
 jobs:
   build:
@@ -20,131 +19,73 @@ jobs:
           python-version: '3.11'
           
       - name: Install dependencies
-        run: pip install feedparser requests beautifulsoup4
+        run: pip install feedparser requests
         
       - name: Generate Report
-        id: report
+        env:
+          # 关键：在这里映射secret到环境变量
+          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
         run: |
-          python << 'EOF'
+          python3 << 'PYEOF'
           import feedparser
           import requests
-          import json
           import os
           from datetime import datetime, timedelta
-          from urllib.parse import urlparse
 
-          # 获取北京时间
+          # 安全获取环境变量（不会报错）
+          webhook = os.environ.get('FEISHU_WEBHOOK')
+          
+          # 调试：打印环境变量是否存在（不会打印具体值，安全）
+          if not webhook:
+              print("❌ 错误：未找到 FEISHU_WEBHOOK 环境变量")
+              print("请检查：Settings -> Secrets -> Actions 是否已设置")
+              exit(1)
+          else:
+              print("✅ 环境变量已配置")
+
           beijing_time = datetime.utcnow() + timedelta(hours=8)
           date_str = beijing_time.strftime('%Y年%m月%d日')
 
-          # 精选AI情报源（RSS标准协议，永久有效）
+          # 精选RSS源
           sources = {
               'TechCrunch AI': 'https://techcrunch.com/category/artificial-intelligence/feed/',
               'MIT Tech Review': 'https://www.technologyreview.com/topic/artificial-intelligence/feed/',
-              'VentureBeat AI': 'https://venturebeat.com/category/ai/feed/',
-              'HackerNews AI热门': 'https://hnrss.org/newest?q=OpenAI+OR+Claude+OR+LLM+OR+Anthropic+score>50',
-              'AI Papers (arXiv)': 'http://arxiv.org/rss/cs.AI',
-              'Machine Learning (arXiv)': 'http://arxiv.org/rss/cs.LG'
+              'HackerNews热门': 'https://hnrss.org/newest?q=OpenAI+Claude+LLM+score>30'
           }
 
           all_items = []
-          
           for source_name, url in sources.items():
               try:
+                  print(f"正在抓取: {source_name}...")
                   feed = feedparser.parse(url)
-                  # 只取最近24小时的内容
-                  for entry in feed.entries[:5]:  # 每个源最多5条
-                      title = entry.get('title', '')
+                  for entry in feed.entries[:3]:
+                      title = entry.get('title', '')[:60]
                       link = entry.get('link', '')
-                      
-                      # 清洗标题（去除HTML标签）
-                      title = title.replace('<b>', '').replace('</b>', '')
-                      
-                      # 过滤低质量关键词
-                      skip_words = ['sponsor', '广告', '招聘', 'course', 'bootcamp']
-                      if any(word in title.lower() for word in skip_words):
-                          continue
-                          
-                      all_items.append({
-                          'source': source_name,
-                          'title': title[:100] + '...' if len(title) > 100 else title,
-                          'link': link,
-                          'time': entry.get('published', 'Today')
-                      })
+                      all_items.append(f"【{source_name}】{title}...\n{link}\n")
               except Exception as e:
-                  print(f"Error fetching {source_name}: {e}")
-                  continue
+                  print(f"抓取失败 {source_name}: {e}")
 
-          # 去重（基于链接）
-          seen_links = set()
-          unique_items = []
-          for item in all_items:
-              if item['link'] not in seen_links:
-                  seen_links.add(item['link'])
-                  unique_items.append(item)
-                  if len(unique_items) >= 15:  # 总共最多15条
-                      break
-
-          # 构建飞书消息（卡片格式）
-          elements = []
-          
-          # 按来源分组
-          current_source = ''
-          for item in unique_items[:12]:  # 飞书卡片最多显示12条
-              if item['source'] != current_source:
-                  current_source = item['source']
-                  elements.append({
-                      "tag": "div",
-                      "text": {
-                          "tag": "lark_md",
-                          "content": f"**📰 {current_source}**"
-                      }
-                  })
-              
-              elements.append({
-                  "tag": "div",
-                  "text": {
-                      "tag": "lark_md",
-                      "content": f"• [{item['title']}]({item['link']})"
-                  }
-              })
-
-          # 添加页脚
-          elements.append({
-              "tag": "div",
-              "text": {
-                  "tag": "lark_md",
-                  "content": f"\n---\n🤖 自动推送 | {date_str} | 来源：GitHub Actions"
-              }
-          })
+          if not all_items:
+              content = "今日暂无新情报"
+          else:
+              content = "\n".join(all_items[:9])  # 最多9条
 
           message = {
-              "msg_type": "interactive",
-              "card": {
-                  "header": {
-                      "title": {
-                          "tag": "plain_text",
-                          "content": f"🚀 AI情报早报 | {date_str}"
-                      },
-                      "template": "blue"
-                  },
-                  "elements": elements
+              "msg_type": "text",
+              "content": {
+                  "text": f"🚀 AI情报早报 | {date_str}\n\n{content}\n\n---\n🤖 GitHub Actions自动推送"
               }
           }
 
-          # 发送到飞书
-          webhook = os.environ['FEISHU_WEBHOOK']
-          resp = requests.post(webhook, json=message, timeout=10)
-          
-          if resp.status_code == 200:
-              print("✅ 推送成功")
-              print(f"📊 共推送 {len(unique_items)} 条情报")
-          else:
-              print(f"❌ 推送失败: {resp.status_code}")
-              print(resp.text)
-          EOF
-          
-      - name: Check Status
-        if: failure()
-        run: |
-          echo "::error::情报推送失败，请检查日志"
+          try:
+              resp = requests.post(webhook, json=message, timeout=10)
+              print(f"推送状态码: {resp.status_code}")
+              if resp.status_code == 200:
+                  print("✅ 推送到飞书成功")
+              else:
+                  print(f"❌ 推送失败: {resp.text}")
+                  exit(1)
+          except Exception as e:
+              print(f"❌ 请求异常: {e}")
+              exit(1)
+          PYEOF
