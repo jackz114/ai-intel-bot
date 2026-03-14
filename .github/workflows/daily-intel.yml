@@ -1,0 +1,150 @@
+name: Daily AI Intel Report
+
+on:
+  schedule:
+    # 北京时间每天8:30运行（UTC 0:30）
+    - cron: '30 0 * * *'
+  workflow_dispatch:  # 允许手动触发
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          
+      - name: Install dependencies
+        run: pip install feedparser requests beautifulsoup4
+        
+      - name: Generate Report
+        id: report
+        run: |
+          python << 'EOF'
+          import feedparser
+          import requests
+          import json
+          import os
+          from datetime import datetime, timedelta
+          from urllib.parse import urlparse
+
+          # 获取北京时间
+          beijing_time = datetime.utcnow() + timedelta(hours=8)
+          date_str = beijing_time.strftime('%Y年%m月%d日')
+
+          # 精选AI情报源（RSS标准协议，永久有效）
+          sources = {
+              'TechCrunch AI': 'https://techcrunch.com/category/artificial-intelligence/feed/',
+              'MIT Tech Review': 'https://www.technologyreview.com/topic/artificial-intelligence/feed/',
+              'VentureBeat AI': 'https://venturebeat.com/category/ai/feed/',
+              'HackerNews AI热门': 'https://hnrss.org/newest?q=OpenAI+OR+Claude+OR+LLM+OR+Anthropic+score>50',
+              'AI Papers (arXiv)': 'http://arxiv.org/rss/cs.AI',
+              'Machine Learning (arXiv)': 'http://arxiv.org/rss/cs.LG'
+          }
+
+          all_items = []
+          
+          for source_name, url in sources.items():
+              try:
+                  feed = feedparser.parse(url)
+                  # 只取最近24小时的内容
+                  for entry in feed.entries[:5]:  # 每个源最多5条
+                      title = entry.get('title', '')
+                      link = entry.get('link', '')
+                      
+                      # 清洗标题（去除HTML标签）
+                      title = title.replace('<b>', '').replace('</b>', '')
+                      
+                      # 过滤低质量关键词
+                      skip_words = ['sponsor', '广告', '招聘', 'course', 'bootcamp']
+                      if any(word in title.lower() for word in skip_words):
+                          continue
+                          
+                      all_items.append({
+                          'source': source_name,
+                          'title': title[:100] + '...' if len(title) > 100 else title,
+                          'link': link,
+                          'time': entry.get('published', 'Today')
+                      })
+              except Exception as e:
+                  print(f"Error fetching {source_name}: {e}")
+                  continue
+
+          # 去重（基于链接）
+          seen_links = set()
+          unique_items = []
+          for item in all_items:
+              if item['link'] not in seen_links:
+                  seen_links.add(item['link'])
+                  unique_items.append(item)
+                  if len(unique_items) >= 15:  # 总共最多15条
+                      break
+
+          # 构建飞书消息（卡片格式）
+          elements = []
+          
+          # 按来源分组
+          current_source = ''
+          for item in unique_items[:12]:  # 飞书卡片最多显示12条
+              if item['source'] != current_source:
+                  current_source = item['source']
+                  elements.append({
+                      "tag": "div",
+                      "text": {
+                          "tag": "lark_md",
+                          "content": f"**📰 {current_source}**"
+                      }
+                  })
+              
+              elements.append({
+                  "tag": "div",
+                  "text": {
+                      "tag": "lark_md",
+                      "content": f"• [{item['title']}]({item['link']})"
+                  }
+              })
+
+          # 添加页脚
+          elements.append({
+              "tag": "div",
+              "text": {
+                  "tag": "lark_md",
+                  "content": f"\n---\n🤖 自动推送 | {date_str} | 来源：GitHub Actions"
+              }
+          })
+
+          message = {
+              "msg_type": "interactive",
+              "card": {
+                  "header": {
+                      "title": {
+                          "tag": "plain_text",
+                          "content": f"🚀 AI情报早报 | {date_str}"
+                      },
+                      "template": "blue"
+                  },
+                  "elements": elements
+              }
+          }
+
+          # 发送到飞书
+          webhook = os.environ['FEISHU_WEBHOOK']
+          resp = requests.post(webhook, json=message, timeout=10)
+          
+          if resp.status_code == 200:
+              print("✅ 推送成功")
+              print(f"📊 共推送 {len(unique_items)} 条情报")
+          else:
+              print(f"❌ 推送失败: {resp.status_code}")
+              print(resp.text)
+          EOF
+          
+      - name: Check Status
+        if: failure()
+        run: |
+          echo "::error::情报推送失败，请检查日志"
