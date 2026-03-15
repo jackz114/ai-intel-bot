@@ -2,7 +2,7 @@ name: Daily AI Intel Report
 
 on:
   schedule:
-    - cron: '30 0 * * *'
+    - cron: '42 23 * * *'
   workflow_dispatch:
 
 jobs:
